@@ -1,0 +1,96 @@
+"""Golf lineups for DraftKings Classic: six golfers, $50,000.
+
+    python lineups.py DKSalaries.csv "Sony Open in Hawaii" [count] [safe|balanced|bold|scenario]
+
+Writes projections.csv and lineups.csv (ready for DraftKings upload) next to the salary file.
+"""
+import math, re, sys, unicodedata
+import numpy as np, pandas as pd
+import dk, skill
+
+STYLES = {"safe": 400, "balanced": 60, "bold": 15, "scenario": 1}  # simulated tournaments averaged per lineup; fewer = bolder
+
+
+def norm(name):
+    s = unicodedata.normalize("NFKD", str(name)).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z]", "", re.sub(r"\b(jr|sr|ii|iii|iv)\b\.?", "", s))
+
+
+def event_facts(sc, name, usual_cut):
+    """Par, typical scoring and cut rule from the event's own past years (tour averages when it is new)."""
+    past = sc[sc.event.map(norm) == norm(name)]
+    known = len(past) > 0
+    src = past if known else sc
+    played = past.groupby("event_id").apply(lambda e: e[e["round"] == 3].player_id.nunique() / e[e["round"] == 1].player_id.nunique(), include_groups=False) if known else []
+    no_cut = known and float(np.median(played)) >= .95
+    return dict(known=known, par=int(src.par.mode()[0]), field_avg=float(src.to_par.mean()), cut=None if no_cut else skill.MAJOR_CUTS.get(name, usual_cut))
+
+
+def project(sal, event, d, asof=None, n=10000, seed=1):
+    """sal: DraftKings salary file as a DataFrame. Returns (table of golfers, points [sims x golfers], made cut, position, event facts)."""
+    asof = pd.Timestamp(asof) if asof is not None else pd.Timestamp.now().normalize()
+    d = d[d.start < asof]
+    m = skill.fit(d)
+    rate = skill.ratings(d, asof)
+    ids = d.groupby("player_id").player.first()
+    by_name = {norm(v): k for k, v in ids.items()}
+    sc = dk.scored(d)
+    facts = event_facts(sc, event, m["usual"])
+    t = sal.rename(columns={"Name": "name", "ID": "id", "Salary": "salary"})[["name", "id", "salary"]].copy()
+    t["tag"] = sal["Name + ID"].values if "Name + ID" in sal else t.name + " (" + t.id.astype(str) + ")"
+    t["player_id"] = t.name.map(lambda x: by_name.get(norm(x)))
+    t["skill"] = [rate[p][0] if p in rate else -.25 for p in t.player_id]  # unknown golfers are rated as newcomers
+    t["rounds"] = [rate[p][1] if p in rate else 0.0 for p in t.player_id]
+    pts, made, pos = dk.simulate(m["stretch"] * t.skill.values, facts["cut"], m["sd_round"], m["sd_form"], dk.table(sc), facts["par"], facts["field_avg"], n, seed)
+    t["proj"], t["ceiling"] = pts.mean(0), np.quantile(pts, .9, 0)
+    t["p_cut"], t["p_top10"], t["p_win"] = made.mean(0), ((pos <= 10) & made).mean(0), ((pos == 1) & made).mean(0)
+    t["value"] = t.proj / t.salary * 1000
+    return t, pts, made, pos, facts
+
+
+def build(t, pts, made, count=10, boldness=60, max_share=.5, min_salary=0, cap=50000, seed=1):
+    """Each lineup is the best six for a random handful of simulated tournaments. Returns [(indices, scores, all-six-made-the-cut)]."""
+    from scipy.optimize import Bounds, LinearConstraint, milp
+    rng, n = np.random.default_rng(seed), len(t)
+    A = LinearConstraint(np.vstack([t.salary.values.astype(float), np.ones(n)]), [min_salary, 6], [cap, 6])
+    used, found, limit = np.zeros(n), {}, max(1, math.ceil(max_share * count))
+    for _ in range(count * 6):
+        if len(found) >= count:
+            break
+        obj = pts[rng.integers(0, len(pts), boldness)].mean(0)
+        r = milp(-obj, integrality=np.ones(n), bounds=Bounds(0, (used < limit).astype(float)), constraints=A, options={"time_limit": 5})
+        if r.x is None:
+            break
+        pick = tuple(np.flatnonzero(r.x > .5))
+        if len(pick) == 6 and pick not in found:
+            found[pick] = (pts[:, pick].sum(1), made[:, pick].all(1))
+            used[list(pick)] += 1
+    return sorted(((p, s, c) for p, (s, c) in found.items()), key=lambda x: -x[1].mean())
+
+
+def summary(t, L, pos, made):
+    rows = []
+    for pick, score, six in L:
+        g = t.iloc[list(pick)].sort_values("salary", ascending=False)
+        win = ((pos[:, pick] == 1) & made[:, pick]).any(1).mean()
+        rows.append({"Salary": int(g.salary.sum()), "Average": score.mean(), "Ceiling": np.quantile(score, .9), "All six make cut": six.mean(), "Has the winner": win,
+                     **{f"G{i + 1}": x for i, x in enumerate(g.name)}})
+    return pd.DataFrame(rows)
+
+
+def main(path, event, count=10, style="balanced"):
+    sal = pd.read_csv(path, encoding="utf-8-sig")
+    t, pts, made, pos, facts = project(sal, event, skill.load())
+    print(f"{event}: par {facts['par']}, typical round {facts['field_avg']:+.1f} to par, cut {facts['cut'] or 'none'}" + ("" if facts["known"] else "  (no past years found: tour averages used)"))
+    miss = t[t.player_id.isna()]
+    if len(miss):
+        print(f"{len(miss)} golfers not found in the history, rated as newcomers:", ", ".join(miss.name.head(15)))
+    t.sort_values("proj", ascending=False).drop(columns=["tag", "player_id"]).round(3).to_csv("projections.csv", index=False)
+    L = build(t, pts, made, int(count), STYLES[style])
+    out = summary(t, L, pos, made)
+    print(out.round(2).to_string(index=False))
+    pd.DataFrame([[t.tag.iat[i] for i in pick] for pick, _, _ in L], columns=["G"] * 6).to_csv("lineups.csv", index=False)
+
+
+if __name__ == "__main__":
+    main(*sys.argv[1:])

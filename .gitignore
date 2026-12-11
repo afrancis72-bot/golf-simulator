@@ -1,0 +1,4 @@
+__pycache__/
+projections.csv
+lineups.csv
+*.tmp
