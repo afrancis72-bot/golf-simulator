@@ -59,6 +59,10 @@ class T(unittest.TestCase):
             self.assertLessEqual(t.salary.iloc[list(pick)].sum(), 50000)
         self.assertLessEqual(max(np.bincount(np.concatenate([p for p, _, _ in L]), minlength=40)), 4)  # nobody in more than half
 
+    def test_short_names(self):
+        self.assertEqual([lineups.short(x) for x in ("Benjamin James", "Ben James", "Seung-Yul Noh", "S.Y. Noh", "Jordan L. Smith", "Davis Love III")],
+                         ["bjames", "bjames", "snoh", "snoh", "jsmith", "dlove"])
+
     def test_odds_are_read_and_matched(self):
         o = lineups.parse_odds("Scottie Scheffler +300\nRory McIlroy 9/1\nLudvig Åberg, 21.0\nnot a line\nJ.J. Spaun -150")
         self.assertEqual([round(o[k], 3) for k in ("scottiescheffler", "rorymcilroy", "ludvigaberg", "jjspaun")], [.25, .1, .048, .6])

@@ -16,6 +16,13 @@ def norm(name):
     return re.sub(r"[^a-z]", "", re.sub(r"\b(jr|sr|ii|iii|iv)\b\.?", "", s))
 
 
+def short(name):
+    """First initial + last name, for "Benjamin James" vs "Ben James" or "Seung-Yul Noh" vs "S.Y. Noh"."""
+    w = [norm(x) for x in re.sub(r"\b(jr|sr|ii|iii|iv)\b\.?", "", str(name), flags=re.I).split()]
+    w = [x for x in w if x]
+    return w[0][0] + w[-1] if len(w) > 1 else ""
+
+
 def event_facts(sc, name, usual_cut):
     """Par, typical scoring and cut rule from the event's own past years (tour averages when it is new)."""
     past = sc[sc.event.map(norm) == norm(name)]
@@ -31,8 +38,11 @@ def prepare(d, asof=None):
     asof = pd.Timestamp(asof) if asof is not None else pd.Timestamp.now().normalize()
     d = d[d.start < asof]
     sc = dk.scored(d)
+    names = d[d.start > asof - pd.Timedelta(days=730)].groupby("player_id").player.first()  # recent golfers only, so initials rarely clash
+    initials = names.map(short)
     ev = skill.load(min_field=0)  # small invitationals (Hero, Sentry) still tell us their par, scoring and no-cut format
     return dict(m=skill.fit(d), rate=skill.ratings(d, asof), by_name={norm(v): k for k, v in d.groupby("player_id").player.first().items()},
+                by_short={k: v for k, v in zip(initials, names.index) if k and (initials == k).sum() == 1},
                 sc=dk.scored(ev[ev.start < asof]), tab=dk.table(sc), asof=asof, latest=d.start.max())
 
 
@@ -81,7 +91,7 @@ def project(sal, event, prep, n=10000, seed=1, cut="auto", odds=None, weight=.7)
         facts["cut"] = cut
     t = sal.rename(columns={"Name": "name", "ID": "id", "Salary": "salary"})[["name", "id", "salary"]].reset_index(drop=True)
     t["tag"] = sal["Name + ID"].values if "Name + ID" in sal else t.name + " (" + t.id.astype(str) + ")"
-    t["player_id"] = t.name.map(lambda x: prep["by_name"].get(norm(x)))
+    t["player_id"] = t.name.map(lambda x: prep["by_name"].get(norm(x), prep["by_short"].get(short(x))))
     t["skill"] = [rate[p][0] if p in rate else -.25 for p in t.player_id]  # unknown golfers are rated as newcomers
     t["rounds"] = [rate[p][1] if p in rate else 0.0 for p in t.player_id]
     eff = m["stretch"] * t.skill.values

@@ -26,7 +26,9 @@ prep = history(STAMP)
 events = sorted(prep["sc"][prep["sc"].season >= prep["sc"].season.max() - 2].event.unique())
 with st.sidebar:
     up = st.file_uploader("DraftKings golf salary file", type="csv")
-    event = st.selectbox("Tournament", ["(new tournament)"] + events, help="Sets par, how the course usually scores, and the cut rule from the event's own past years.")
+    named = pd.read_csv(io.BytesIO(up.getvalue()), encoding="utf-8-sig")["Game Info"].iat[0] if up is not None else None
+    match = [e for e in events if lineups.norm(e) == lineups.norm(named)] if isinstance(named, str) else []
+    event = st.selectbox("Tournament", ["(new tournament)"] + events, events.index(match[0]) + 1 if match else 0, key=f"ev{up.file_id if up else ''}", help="Sets par, how the course usually scores, and the cut rule from the event's own past years.")
     n = st.select_slider("Simulated tournaments", [2000, 5000, 10000], 5000)
     st.caption(f"Results history through {prep['latest']:%b %d, %Y}.")
 
