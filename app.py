@@ -1,5 +1,5 @@
 """Golf simulator: upload a DraftKings Classic golf salary file, get projections and lineups."""
-import io
+import io, os
 import numpy as np, pandas as pd, streamlit as st
 import lineups, skill
 
@@ -8,17 +8,18 @@ st.title("Golf simulator")
 
 
 @st.cache_resource(show_spinner="Reading the results history…")
-def history():
+def history(stamp):  # stamp changes when the results file or the model code does, so a weekly update is picked up
     return lineups.prepare(skill.load())
 
 
 @st.cache_data(show_spinner="Simulating the tournament…")
-def run(data, event, out, cut, n):
+def run(data, event, out, cut, n, stamp):
     sal = pd.read_csv(io.BytesIO(data), encoding="utf-8-sig")
-    return lineups.project(sal[~sal.Name.isin(out)], event, history(), n=n, cut=cut)
+    return lineups.project(sal[~sal.Name.isin(out)], event, history(STAMP), n=n, cut=cut)
 
 
-prep = history()
+STAMP = max(os.path.getmtime(f) for f in ("rounds.csv.gz", "lineups.py", "skill.py", "dk.py"))
+prep = history(STAMP)
 events = sorted(prep["sc"][prep["sc"].season >= prep["sc"].season.max() - 2].event.unique())
 with st.sidebar:
     up = st.file_uploader("DraftKings golf salary file", type="csv")
@@ -42,7 +43,7 @@ with st.sidebar:
     out = st.multiselect("Golfers withdrawn", sorted(raw.Name), key=f"out{up.file_id}")
     cut = st.number_input("Golfers making the cut (0 = no cut)", 0, 200, (facts["cut"] or 0) if (facts["cut"] or 0) < len(raw) else 0, key=f"cut{up.file_id}{event}",
                           help="Filled in from this tournament's history. Change it if the format changed.")
-t, pts, made, pos, facts = run(up.getvalue(), event, tuple(out), int(cut) or None, n)
+t, pts, made, pos, facts = run(up.getvalue(), event, tuple(out), int(cut) or None, n, STAMP)
 
 note = f"Par {facts['par']}, a typical round is {facts['field_avg']:+.1f} to par, " + (f"{facts['cut']} golfers make the cut." if facts["cut"] else "no cut.")
 st.caption(note if facts["known"] else "No past years found for this tournament, so tour averages are used. " + note)
