@@ -26,22 +26,28 @@ def event_facts(sc, name, usual_cut):
     return dict(known=known, par=int(src.par.mode()[0]), field_avg=float(src.to_par.mean()), cut=None if no_cut else skill.MAJOR_CUTS.get(name, usual_cut))
 
 
-def project(sal, event, d, asof=None, n=10000, seed=1):
-    """sal: DraftKings salary file as a DataFrame. Returns (table of golfers, points [sims x golfers], made cut, position, event facts)."""
+def prepare(d, asof=None):
+    """Everything learned from the history up to a date; reused for every projection."""
     asof = pd.Timestamp(asof) if asof is not None else pd.Timestamp.now().normalize()
     d = d[d.start < asof]
-    m = skill.fit(d)
-    rate = skill.ratings(d, asof)
-    ids = d.groupby("player_id").player.first()
-    by_name = {norm(v): k for k, v in ids.items()}
     sc = dk.scored(d)
-    facts = event_facts(sc, event, m["usual"])
-    t = sal.rename(columns={"Name": "name", "ID": "id", "Salary": "salary"})[["name", "id", "salary"]].copy()
+    return dict(m=skill.fit(d), rate=skill.ratings(d, asof), by_name={norm(v): k for k, v in d.groupby("player_id").player.first().items()},
+                sc=sc, tab=dk.table(sc), asof=asof, latest=d.start.max())
+
+
+def project(sal, event, prep, n=10000, seed=1, cut="auto"):
+    """sal: DraftKings salary file as a DataFrame. cut: "auto" (from the event's history), a number, or None for no cut.
+    Returns (table of golfers, points [sims x golfers], made cut, position, event facts)."""
+    m, rate = prep["m"], prep["rate"]
+    facts = event_facts(prep["sc"], event, m["usual"])
+    if cut != "auto":
+        facts["cut"] = cut
+    t = sal.rename(columns={"Name": "name", "ID": "id", "Salary": "salary"})[["name", "id", "salary"]].reset_index(drop=True)
     t["tag"] = sal["Name + ID"].values if "Name + ID" in sal else t.name + " (" + t.id.astype(str) + ")"
-    t["player_id"] = t.name.map(lambda x: by_name.get(norm(x)))
+    t["player_id"] = t.name.map(lambda x: prep["by_name"].get(norm(x)))
     t["skill"] = [rate[p][0] if p in rate else -.25 for p in t.player_id]  # unknown golfers are rated as newcomers
     t["rounds"] = [rate[p][1] if p in rate else 0.0 for p in t.player_id]
-    pts, made, pos = dk.simulate(m["stretch"] * t.skill.values, facts["cut"], m["sd_round"], m["sd_form"], dk.table(sc), facts["par"], facts["field_avg"], n, seed)
+    pts, made, pos = dk.simulate(m["stretch"] * t.skill.values, facts["cut"], m["sd_round"], m["sd_form"], prep["tab"], facts["par"], facts["field_avg"], n, seed)
     t["proj"], t["ceiling"] = pts.mean(0), np.quantile(pts, .9, 0)
     t["p_cut"], t["p_top10"], t["p_win"] = made.mean(0), ((pos <= 10) & made).mean(0), ((pos == 1) & made).mean(0)
     t["value"] = t.proj / t.salary * 1000
@@ -80,7 +86,7 @@ def summary(t, L, pos, made):
 
 def main(path, event, count=10, style="balanced"):
     sal = pd.read_csv(path, encoding="utf-8-sig")
-    t, pts, made, pos, facts = project(sal, event, skill.load())
+    t, pts, made, pos, facts = project(sal, event, prepare(skill.load()))
     print(f"{event}: par {facts['par']}, typical round {facts['field_avg']:+.1f} to par, cut {facts['cut'] or 'none'}" + ("" if facts["known"] else "  (no past years found: tour averages used)"))
     miss = t[t.player_id.isna()]
     if len(miss):
