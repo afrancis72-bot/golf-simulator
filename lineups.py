@@ -31,8 +31,9 @@ def prepare(d, asof=None):
     asof = pd.Timestamp(asof) if asof is not None else pd.Timestamp.now().normalize()
     d = d[d.start < asof]
     sc = dk.scored(d)
+    ev = skill.load(min_field=0)  # small invitationals (Hero, Sentry) still tell us their par, scoring and no-cut format
     return dict(m=skill.fit(d), rate=skill.ratings(d, asof), by_name={norm(v): k for k, v in d.groupby("player_id").player.first().items()},
-                sc=sc, tab=dk.table(sc), asof=asof, latest=d.start.max())
+                sc=dk.scored(ev[ev.start < asof]), tab=dk.table(sc), asof=asof, latest=d.start.max())
 
 
 def project(sal, event, prep, n=10000, seed=1, cut="auto"):

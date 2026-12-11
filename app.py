@@ -40,7 +40,7 @@ if "Roster Position" in raw and raw["Roster Position"].eq("CPT").any():
 facts = lineups.event_facts(prep["sc"], event, prep["m"]["usual"])
 with st.sidebar:
     out = st.multiselect("Golfers withdrawn", sorted(raw.Name), key=f"out{up.file_id}")
-    cut = st.number_input("Golfers making the cut (0 = no cut)", 0, 200, facts["cut"] or 0, key=f"cut{up.file_id}{event}",
+    cut = st.number_input("Golfers making the cut (0 = no cut)", 0, 200, (facts["cut"] or 0) if (facts["cut"] or 0) < len(raw) else 0, key=f"cut{up.file_id}{event}",
                           help="Filled in from this tournament's history. Change it if the format changed.")
 t, pts, made, pos, facts = run(up.getvalue(), event, tuple(out), int(cut) or None, n)
 

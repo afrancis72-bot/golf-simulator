@@ -12,12 +12,12 @@ import numpy as np, pandas as pd
 MAJOR_CUTS = {"Masters Tournament": 50, "U.S. Open": 60, "PGA Championship": 70, "The Open": 70}
 
 
-def load(path="rounds.csv.gz"):
+def load(path="rounds.csv.gz", min_field=30):
     d = pd.read_csv(path, dtype={"holes": str, "pars": str})
     d = d[d.strokes.between(55, 95)].copy()  # drops points-format events and unfinished rounds
     d["start"] = pd.to_datetime(d.start)
     n = d[d["round"] == 1].groupby("event_id").player_id.nunique()
-    return d[d.event_id.isin(n[n >= 30].index)].sort_values(["start", "event_id", "round"])
+    return d[d.event_id.isin(n[n >= min_field].index)].sort_values(["start", "event_id", "round"])
 
 
 def walk(d, half_life=365.0, k=30.0, prior=-1.0, state=None):
