@@ -1,7 +1,10 @@
 """Golf simulator: upload a DraftKings Classic golf salary file, get projections and lineups."""
-import io, os
+import importlib, io, os
 import numpy as np, pandas as pd, streamlit as st
-import lineups, skill
+import dk, lineups, skill
+
+for _m in (skill, dk, lineups):  # the host keeps old copies of these in memory after an update; always use what is on disk
+    importlib.reload(_m)
 
 st.set_page_config(page_title="Golf simulator", layout="wide")
 st.title("Golf simulator")
