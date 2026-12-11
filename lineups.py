@@ -36,8 +36,44 @@ def prepare(d, asof=None):
                 sc=dk.scored(ev[ev.start < asof]), tab=dk.table(sc), asof=asof, latest=d.start.max())
 
 
-def project(sal, event, prep, n=10000, seed=1, cut="auto"):
+def parse_odds(text):
+    """Pasted win odds, one golfer per line ("Scottie Scheffler +350", "Rory McIlroy 9/1" or "Xander Schauffele 12.0") -> {normalised name: chance}."""
+    out = {}
+    for line in str(text).splitlines():
+        g = re.match(r"\s*(.*?[A-Za-z.)])[\s,;:|]*([+-]?\d+(?:\.\d+)?)(?:/(\d+))?\s*$", line)
+        if not g:
+            continue
+        o = float(g.group(2))
+        if g.group(3):
+            p = float(g.group(3)) / (o + float(g.group(3)))  # fractional 9/1
+        elif g.group(2)[0] in "+-" or (o >= 100 and "." not in g.group(2)):
+            p = 100 / (o + 100) if o > 0 else -o / (100 - o)  # American +900 / -120
+        else:
+            p = 1 / o if o > 1 else None  # decimal 10.0
+        if p and 0 < p < 1:
+            out[norm(g.group(1))] = p
+    return out
+
+
+def market_skill(p, base, sd_round, sd_form, n=20000, seed=1):
+    """Skills (strokes per round) that make simulated win chances match the market's. p: chance per golfer, NaN where no odds
+    (those golfers keep their base skill). Win odds order and spread the listed golfers but barely say how the group compares
+    with unlisted longshots, so the listed group keeps its base average."""
+    p, sk, base = np.asarray(p, float), np.array(base, float), np.asarray(base, float)
+    has = ~np.isnan(p)
+    if p[has].sum() > 1:
+        p = p / p[has].sum()  # remove the bookmaker's margin
+    noise = np.random.default_rng(seed).normal(0, math.sqrt(4 * sd_round**2 + 16 * sd_form**2), (n, len(p)))
+    for _ in range(60):
+        sim = np.bincount((noise - 4 * sk).argmin(1), minlength=len(p)) / n
+        sk[has] += .25 * np.clip(np.log((p[has] + 1 / n) / (sim[has] + 1 / n)), -2, 2)
+    sk[has] += base[has].mean() - sk[has].mean()
+    return sk
+
+
+def project(sal, event, prep, n=10000, seed=1, cut="auto", odds=None, weight=.7):
     """sal: DraftKings salary file as a DataFrame. cut: "auto" (from the event's history), a number, or None for no cut.
+    odds: {normalised name: win chance} from parse_odds; weight: how much the odds count against the results-based rating.
     Returns (table of golfers, points [sims x golfers], made cut, position, event facts)."""
     m, rate = prep["m"], prep["rate"]
     facts = event_facts(prep["sc"], event, m["usual"])
@@ -48,7 +84,12 @@ def project(sal, event, prep, n=10000, seed=1, cut="auto"):
     t["player_id"] = t.name.map(lambda x: prep["by_name"].get(norm(x)))
     t["skill"] = [rate[p][0] if p in rate else -.25 for p in t.player_id]  # unknown golfers are rated as newcomers
     t["rounds"] = [rate[p][1] if p in rate else 0.0 for p in t.player_id]
-    pts, made, pos = dk.simulate(m["stretch"] * t.skill.values, facts["cut"], m["sd_round"], m["sd_form"], prep["tab"], facts["par"], facts["field_avg"], n, seed)
+    eff = m["stretch"] * t.skill.values
+    t["p_odds"] = t.name.map(lambda x: (odds or {}).get(norm(x), np.nan))
+    if t.p_odds.notna().any():
+        # shortcut: fixed weight on the odds, learn it once a few months of saved odds exist
+        eff = weight * market_skill(t.p_odds.values, eff, m["sd_round"], m["sd_form"]) + (1 - weight) * eff
+    pts, made, pos = dk.simulate(eff, facts["cut"], m["sd_round"], m["sd_form"], prep["tab"], facts["par"], facts["field_avg"], n, seed)
     t["proj"], t["ceiling"] = pts.mean(0), np.quantile(pts, .9, 0)
     t["p_cut"], t["p_top10"], t["p_win"] = made.mean(0), ((pos <= 10) & made).mean(0), ((pos == 1) & made).mean(0)
     t["value"] = t.proj / t.salary * 1000

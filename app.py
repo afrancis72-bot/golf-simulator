@@ -13,9 +13,9 @@ def history(stamp):  # stamp changes when the results file or the model code doe
 
 
 @st.cache_data(show_spinner="Simulating the tournament…")
-def run(data, event, out, cut, n, stamp):
+def run(data, event, out, cut, n, stamp, odds=(), weight=.7):
     sal = pd.read_csv(io.BytesIO(data), encoding="utf-8-sig")
-    return lineups.project(sal[~sal.Name.isin(out)], event, history(STAMP), n=n, cut=cut)
+    return lineups.project(sal[~sal.Name.isin(out)], event, history(STAMP), n=n, cut=cut, odds=dict(odds), weight=weight)
 
 
 STAMP = max(os.path.getmtime(f) for f in ("rounds.csv.gz", "lineups.py", "skill.py", "dk.py"))
@@ -43,10 +43,22 @@ with st.sidebar:
     out = st.multiselect("Golfers withdrawn", sorted(raw.Name), key=f"out{up.file_id}")
     cut = st.number_input("Golfers making the cut (0 = no cut)", 0, 200, (facts["cut"] or 0) if (facts["cut"] or 0) < len(raw) else 0, key=f"cut{up.file_id}{event}",
                           help="Filled in from this tournament's history. Change it if the format changed.")
-t, pts, made, pos, facts = run(up.getvalue(), event, tuple(out), int(cut) or None, n, STAMP)
+    text = st.text_area("Win odds (optional)", height=140, placeholder="Scottie Scheffler +350\nRory McIlroy +900\n…",
+                        help="Paste this week's odds to win, one golfer per line, name then odds. American (+350), fractional (7/2) and decimal (4.5) all work.")
+    odds = lineups.parse_odds(text)
+    weight = st.slider("Weight on the odds", 0, 100, 70, 10, format="%d%%", disabled=not odds,
+                       help="How much the betting market counts against the rating from past results. Not yet tuned: there is no odds history to learn it from.") / 100
+t, pts, made, pos, facts = run(up.getvalue(), event, tuple(out), int(cut) or None, n, STAMP, tuple(sorted(odds.items())), weight)
 
 note = f"Par {facts['par']}, a typical round is {facts['field_avg']:+.1f} to par, " + (f"{facts['cut']} golfers make the cut." if facts["cut"] else "no cut.")
 st.caption(note if facts["known"] else "No past years found for this tournament, so tour averages are used. " + note)
+if odds:
+    known = {lineups.norm(x) for x in t.name}
+    st.caption(f"Odds used for {int(t.p_odds.notna().sum())} of {len(t)} golfers at {weight:.0%} weight."
+               + (f" {len(set(odds) - known)} pasted names matched no golfer in the salary file." if set(odds) - known else "")
+               + (" Golfers without odds keep their results-based rating." if t.p_odds.isna().any() else ""))
+elif text.strip():
+    st.warning("No odds could be read. Use one golfer per line, name then odds, like: Scottie Scheffler +350")
 new = t[t.player_id.isna()]
 if len(new):
     st.warning(f"{len(new)} golfers have no results history and are rated as newcomers: " + ", ".join(new.name.head(12)) + ("…" if len(new) > 12 else ""))
@@ -55,12 +67,12 @@ pct = lambda c: st.column_config.NumberColumn(c, format="percent")
 tab_p, tab_l = st.tabs(["Projections", "Lineups"])
 with tab_p:
     show = t.sort_values("proj", ascending=False).rename(columns={"name": "Golfer", "salary": "Salary", "proj": "Projection", "ceiling": "Ceiling", "value": "Points per $1,000",
-                                                                 "p_cut": "Make cut", "p_top10": "Top 10", "p_win": "Win", "rounds": "Rounds of history"})
-    st.dataframe(show[["Golfer", "Salary", "Projection", "Ceiling", "Points per $1,000", "Make cut", "Top 10", "Win", "Rounds of history"]], hide_index=True, height=600, column_config={
+                                                                 "p_cut": "Make cut", "p_top10": "Top 10", "p_win": "Win", "p_odds": "Win (odds)", "rounds": "Rounds of history"})
+    st.dataframe(show[["Golfer", "Salary", "Projection", "Ceiling", "Points per $1,000", "Make cut", "Top 10", "Win"] + (["Win (odds)"] if odds else []) + ["Rounds of history"]], hide_index=True, height=600, column_config={
         "Salary": st.column_config.NumberColumn(format="$%d"), "Projection": st.column_config.NumberColumn(format="%.1f"), "Ceiling": st.column_config.NumberColumn(format="%.0f", help="Beaten one time in ten."),
-        "Points per $1,000": st.column_config.NumberColumn(format="%.2f"), "Make cut": pct("Make cut"), "Top 10": pct("Top 10"), "Win": pct("Win"),
+        "Points per $1,000": st.column_config.NumberColumn(format="%.2f"), "Make cut": pct("Make cut"), "Top 10": pct("Top 10"), "Win": pct("Win"), "Win (odds)": st.column_config.NumberColumn(format="percent", help="The bookmaker's price turned into a chance, before removing their margin."),
         "Rounds of history": st.column_config.NumberColumn(format="%.0f", help="Recent rounds count more. Under about 20, treat the rating with caution.")})
-    st.caption("Projections use past round scores only: no betting odds, course fit or ownership yet.")
+    st.caption("Projections blend past round scores with the win odds above." if odds else "Projections use past round scores only. Paste win odds in the sidebar to anchor them to the betting market.")
 
 with tab_l:
     c = st.columns(4)
@@ -69,7 +81,7 @@ with tab_l:
                                help="Bold chases ceiling and differs more between lineups. Scenario makes each lineup the best one for a single simulated tournament.")
     share = c[2].slider("Most lineups one golfer can be in", 10, 100, 50, 10, format="%d%%") / 100
     floor = c[3].number_input("Lowest total salary", 0, 50000, 0, 500, help="Leave at 0 to let lineups leave salary unspent.")
-    sig = (up.file_id, event, tuple(out), cut, n, count, style, share, floor)
+    sig = (up.file_id, event, tuple(out), cut, n, count, style, share, floor, text, weight)
     if st.button("Build lineups", type="primary"):
         with st.spinner("Building…"):
             st.session_state.built = (sig, lineups.build(t, pts, made, int(count), lineups.STYLES[style.lower()], share, floor))

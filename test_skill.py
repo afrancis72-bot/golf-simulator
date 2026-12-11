@@ -1,6 +1,7 @@
+import math
 import unittest
 import numpy as np, pandas as pd
-import skill
+import lineups, skill
 
 
 def world(seed=0, players=60, events=40):
@@ -57,6 +58,17 @@ class T(unittest.TestCase):
             self.assertEqual(len(set(pick)), 6)
             self.assertLessEqual(t.salary.iloc[list(pick)].sum(), 50000)
         self.assertLessEqual(max(np.bincount(np.concatenate([p for p, _, _ in L]), minlength=40)), 4)  # nobody in more than half
+
+    def test_odds_are_read_and_matched(self):
+        o = lineups.parse_odds("Scottie Scheffler +300\nRory McIlroy 9/1\nLudvig Åberg, 21.0\nnot a line\nJ.J. Spaun -150")
+        self.assertEqual([round(o[k], 3) for k in ("scottiescheffler", "rorymcilroy", "ludvigaberg", "jjspaun")], [.25, .1, .048, .6])
+        true = np.linspace(1.5, -1.5, 30)
+        noise = np.random.default_rng(5).normal(0, math.sqrt(4 * 2.85**2 + 16 * .61**2), (200000, 30))
+        p = np.bincount((noise - 4 * true).argmin(1), minlength=30) / 200000
+        p[25:] = np.nan  # five golfers with no odds keep their own rating
+        got = lineups.market_skill(p, np.where(np.isnan(p), true, true[:25].mean()), 2.85, .61)
+        self.assertLess(np.abs(got[:12] - true[:12]).max(), .15)  # favourites are pinned down well; longshots less so
+
 
 if __name__ == "__main__":
     unittest.main()
